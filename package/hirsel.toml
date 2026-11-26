@@ -1,0 +1,28 @@
+[package]
+name = "ios"
+major = 1
+charge = "charge-v1"
+
+[dependencies]
+std = { major = 1 }
+
+[sources]
+"native.hirsel" = "native"
+"protocol.hirsel" = "protocol"
+"ui.hirsel" = "ui"
+"ios.hirsel" = "ios"
+
+[foreign.native]
+symbols = "hios_"
+archives = [
+  { target = "aarch64-apple-darwin", file = "native/libhirsel_ios_bridge-aarch64-apple-darwin.a", sha256 = "72d86f13c80dce5fd94ce765025c524ed0761d553e0ec603a6a662099dd101d2" },
+  { target = "aarch64-apple-ios-sim", file = "native/libhirsel_ios_bridge-aarch64-apple-ios-sim.a", sha256 = "b572962372fd946d63a3a1e3e9e3ac7d34707714ddf31fd9e840ed5cb9191049" },
+  { target = "aarch64-apple-ios", file = "native/libhirsel_ios_bridge-aarch64-apple-ios.a", sha256 = "5c04e9b2e5a2f7053ba717f6cd7997fdb72b9e9f39b809a2789839312fa67805" },
+]
+
+[tests]
+limit = 67108864
+grants = ["Foreign=ios@1/ios/Ios", "Tasks"]
+
+[tests.sources]
+"tests.hirsel" = "tests"

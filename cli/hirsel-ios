@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+# hirsel-ios: Build, test, bundle, and run native iOS applications written in Hirsel.
+#
+# Usage:
+#   hirsel-ios build <app-dir> [--release]
+#   hirsel-ios run   <app-dir> [--release] [--device <UDID|name>]
+#   hirsel-ios test  <app-dir>
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+TOOLCHAIN="${HIRSEL_IOS_TOOLCHAIN:-$ROOT/.toolchain}"
+HIRSEL="$TOOLCHAIN/hirsel"
+DEV_DIR="${DEVELOPER_DIR:-/Applications/Xcode-beta.app/Contents/Developer}"
+LLVM_PREFIX="${LLVM_SYS_231_PREFIX:-/Users/gm/Downloads/hirsel/target/macos-release/llvm-23.1.5}"
+
+if [[ ! -x "$HIRSEL" ]]; then
+  echo "hirsel-ios: local toolchain not found at $TOOLCHAIN; running setup..." >&2
+  python3 "$ROOT/cli/setup-toolchain.py"
+fi
+
+cmd="${1:-help}"
+shift || true
+
+if [[ "$cmd" == "help" || "$cmd" == "-h" || "$cmd" == "--help" ]]; then
+  cat <<'EOF'
+Usage:
+  hirsel-ios build <app-dir> [--release]
+  hirsel-ios run   <app-dir> [--release] [--device <UDID|name>]
+  hirsel-ios test  <app-dir>
+EOF
+  exit 0
+fi
+
+APP_DIR="${1:-.}"
+shift || true
+APP_DIR="$(cd "$APP_DIR" && pwd)"
+
+RELEASE_FLAG=()
+DEVICE=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --release) RELEASE_FLAG=(--release); shift ;;
+    --device) DEVICE="$2"; shift 2 ;;
+    *) echo "hirsel-ios: unknown option $1" >&2; exit 2 ;;
+  esac
+done
+
+# Read simple key = "value" fields from hirsel-ios.toml (if present).
+read_ios_cfg() {
+  local key="$1"
+  local default="$2"
+  local cfg="$APP_DIR/hirsel-ios.toml"
+  if [[ -f "$cfg" ]]; then
+    local val
+    val="$(sed -nE "s/^[[:space:]]*${key}[[:space:]]*=[[:space:]]*\"([^\"]*)\".*/\1/p" "$cfg" | head -n 1)"
+    if [[ -n "$val" ]]; then
+      echo "$val"
+      return
+    fi
+  fi
+  echo "$default"
+}
+
+APP_NAME="$(read_ios_cfg name "$(basename "$APP_DIR")")"
+BUNDLE_ID="$(read_ios_cfg bundle_id "ai.hirsel.$(basename "$APP_DIR" | tr '[:upper:]_' '[:lower:]-')")"
+DISPLAY_NAME="$(read_ios_cfg display_name "$APP_NAME")"
+DATA_DIR_GRANT="$(read_ios_cfg data_dir "xdg-data:${APP_NAME}")"
+
+if [[ "$cmd" == "test" ]]; then
+  exec "$HIRSEL" test "$APP_DIR" --grant Foreign=ios@1/ios/Ios
+fi
+
+if [[ "$cmd" != "build" && "$cmd" != "run" ]]; then
+  echo "hirsel-ios: unknown command '$cmd'" >&2
+  exit 2
+fi
+
+BUILD_DIR="$APP_DIR/.build/ios-sim"
+mkdir -p "$BUILD_DIR"
+
+LIB_APP="$BUILD_DIR/libhirsel_app.a"
+APP_BUNDLE="$BUILD_DIR/${APP_NAME}.app"
+EXE_PATH="$APP_BUNDLE/${APP_NAME}"
+
+echo "==> [1/4] Compiling Hirsel app -> staticlib (aarch64-apple-ios-sim)"
+HIRSEL_ARGS=(
+  build "$APP_DIR"
+  --target aarch64-apple-ios-sim
+  --staticlib
+  --limit 67108864
+  --dir "$DATA_DIR_GRANT"
+  --grant Tasks
+  --grant Clock
+  --grant Foreign=ios@1/ios/Ios
+  -o "$LIB_APP"
+)
+if [[ ${#RELEASE_FLAG[@]} -gt 0 ]]; then
+  HIRSEL_ARGS+=("${RELEASE_FLAG[@]}")
+fi
+LLVM_SYS_231_PREFIX="$LLVM_PREFIX" "$HIRSEL" "${HIRSEL_ARGS[@]}"
+
+echo "==> [2/4] Compiling SwiftUI host and linking iOS Simulator binary"
+SIM_SDK="$(DEVELOPER_DIR="$DEV_DIR" xcrun --sdk iphonesimulator --show-sdk-path)"
+rm -rf "$APP_BUNDLE"
+mkdir -p "$APP_BUNDLE"
+
+SWIFT_OPT=(-Onone -g)
+if [[ ${#RELEASE_FLAG[@]} -gt 0 ]]; then
+  SWIFT_OPT=(-O)
+fi
+
+DEVELOPER_DIR="$DEV_DIR" xcrun --sdk iphonesimulator swiftc \
+  -target arm64-apple-ios18.0-simulator \
+  -sdk "$SIM_SDK" \
+  -import-objc-header "$ROOT/bridge/hirsel_ios_bridge.h" \
+  "${SWIFT_OPT[@]}" \
+  "$ROOT/host/HirselProtocol.swift" \
+  "$ROOT/host/HirselMetalView.swift" \
+  "$ROOT/host/HirselRenderer.swift" \
+  "$ROOT/host/HirselApp.swift" \
+  "$LIB_APP" \
+  -Xlinker -dead_strip \
+  -framework SwiftUI \
+  -framework UIKit \
+  -framework Metal \
+  -framework MetalKit \
+  -framework QuartzCore \
+  -framework Foundation \
+  -framework Security \
+  -framework CoreFoundation \
+  -o "$EXE_PATH"
+
+echo "==> [3/4] Writing Info.plist & signing .app bundle"
+cat > "$APP_BUNDLE/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleDisplayName</key>
+  <string>${DISPLAY_NAME}</string>
+  <key>CFBundleExecutable</key>
+  <string>${APP_NAME}</string>
+  <key>CFBundleIdentifier</key>
+  <string>${BUNDLE_ID}</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>${APP_NAME}</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.1.0</string>
+  <key>CFBundleVersion</key>
+  <string>1</string>
+  <key>LSRequiresIPhoneOS</key>
+  <true/>
+  <key>MinimumOSVersion</key>
+  <string>18.0</string>
+  <key>UIApplicationSceneManifest</key>
+  <dict>
+    <key>UIApplicationSupportsMultipleScenes</key>
+    <false/>
+  </dict>
+  <key>UILaunchScreen</key>
+  <dict/>
+  <key>UISupportedInterfaceOrientations</key>
+  <array>
+    <string>UIInterfaceOrientationPortrait</string>
+    <string>UIInterfaceOrientationLandscapeLeft</string>
+    <string>UIInterfaceOrientationLandscapeRight</string>
+  </array>
+</dict>
+</plist>
+EOF
+printf 'APPL????' > "$APP_BUNDLE/PkgInfo"
+codesign --force --sign - "$APP_BUNDLE" >/dev/null 2>&1
+
+echo "==> Built: $APP_BUNDLE ($BUNDLE_ID)"
+
+if [[ "$cmd" == "run" ]]; then
+  echo "==> [4/4] Installing and launching in iOS Simulator"
+  if [[ -z "$DEVICE" ]]; then
+    # Prefer an already-booted simulator, else pick the first available iPhone.
+    DEVICE="$(DEVELOPER_DIR="$DEV_DIR" xcrun simctl list devices booted | sed -nE 's/.*\(([0-9A-F-]{36})\) \(Booted\).*/\1/p' | head -n 1)"
+    if [[ -z "$DEVICE" ]]; then
+      DEVICE="$(DEVELOPER_DIR="$DEV_DIR" xcrun simctl list devices available | grep -m1 "iPhone" | sed -nE 's/.*\(([0-9A-F-]{36})\).*/\1/p')"
+    fi
+  fi
+  if [[ -z "$DEVICE" ]]; then
+    echo "hirsel-ios: no available iOS simulator found" >&2
+    exit 1
+  fi
+  DEVELOPER_DIR="$DEV_DIR" xcrun simctl boot "$DEVICE" 2>/dev/null || true
+  DEVELOPER_DIR="$DEV_DIR" xcrun simctl bootstatus "$DEVICE" -b
+  if [[ -d "$DEV_DIR/Applications/Simulator.app" ]]; then
+    open -a "$DEV_DIR/Applications/Simulator.app" --args -CurrentDeviceUDID "$DEVICE" 2>/dev/null || true
+  elif [[ -d "$DEV_DIR/../Applications/DeviceHub.app" ]]; then
+    open -a "$DEV_DIR/../Applications/DeviceHub.app" 2>/dev/null || true
+  fi
+  DEVELOPER_DIR="$DEV_DIR" xcrun simctl install "$DEVICE" "$APP_BUNDLE"
+  DEVELOPER_DIR="$DEV_DIR" xcrun simctl terminate "$DEVICE" "$BUNDLE_ID" 2>/dev/null || true
+  DEVELOPER_DIR="$DEV_DIR" xcrun simctl launch "$DEVICE" "$BUNDLE_ID"
+fi

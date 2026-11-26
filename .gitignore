@@ -1,0 +1,12 @@
+# Local Hirsel toolchain & build caches
+.toolchain/
+.build/
+**/.build/
+.hirsel-core/
+**/.hirsel-core/
+
+# OS & Python artifacts
+.DS_Store
+__pycache__/
+*.pyc
+*.o

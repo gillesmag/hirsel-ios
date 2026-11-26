@@ -1,0 +1,4 @@
+name = "CounterNotes"
+display_name = "Hirsel Notes"
+bundle_id = "ai.hirsel.counternotes"
+data_dir = "xdg-data:counternotes"

@@ -1,0 +1,248 @@
+// Declarative native iOS UI node tree (pure Hirsel value types — zero FFI, 100% testable).
+
+pub type Align: key = Leading | Center | Trailing
+
+pub type FontStyle: key = Body
+  | LargeTitle
+  | Title
+  | Title2
+  | Headline
+  | Subheadline
+  | Callout
+  | Caption
+  | Footnote
+  | Monospaced
+  | HeroNumber
+
+pub type ButtonStyle: key = Default
+  | Primary
+  | Secondary
+  | Destructive
+  | Plain
+
+pub type HapticStyle: key = Light
+  | Medium
+  | Heavy
+  | Success
+  | Warning
+  | Error
+  | Selection
+
+pub type MetalShader: key = RaymarchMetaballs
+  | SpinningCube3D
+  | FluidPlasma
+
+pub type MetalPalette: key = Nebula
+  | Sunset
+  | Emerald
+  | Gold
+
+pub type TabItem: send {
+  title: String,
+  symbol: String,
+  content: Node,
+}
+
+pub type NodeKind: send = VStack(spacing: f32, align: Align, children: List[Node])
+  | HStack(spacing: f32, align: Align, children: List[Node])
+  | ZStack(children: List[Node])
+  | ScrollView(children: List[Node])
+  | Text(content: String, font: FontStyle, color: u32, bold: bool, align: Align)
+  | Button(action: String, label: String, style: ButtonStyle, symbol: String, tint: u32)
+  | TextField(field_id: String, placeholder: String, text: String, multiline: bool)
+  | Spacer
+  | Divider
+  | Card(bg: u32, radius: f32, padding: f32, children: List[Node])
+  | Badge(text: String, bg: u32, fg: u32)
+  | Icon(symbol: String, size: f32, color: u32)
+  | TabView(tab_id: String, selected: u32, tabs: List[TabItem])
+  | NavStack(title: String, children: List[Node])
+  | ListRow(row_id: String, delete_action: String, children: List[Node])
+  | Toggle(toggle_id: String, label: String, on: bool)
+  | Empty
+  | MetalCanvas(
+    canvas_id: String,
+    shader: MetalShader,
+    palette: MetalPalette,
+    speed: f32,
+    detail: f32,
+    yaw: f32,
+    pitch: f32,
+    paused: bool,
+    height: f32,
+  )
+  | Slider(slider_id: String, label: String, value: f32, min_val: f32, max_val: f32)
+
+pub type Node: send {
+  key: String,
+  pad_h: f32,
+  pad_v: f32,
+  kind: NodeKind,
+}
+
+// Color constants (0x00000000 = system default / adaptive color)
+pub const COLOR_DEFAULT: u32 = 0
+pub const COLOR_SECONDARY: u32 = 1
+pub const COLOR_ACCENT: u32 = 2
+pub const COLOR_CARD_BG: u32 = 3
+pub const COLOR_RED: u32 = 0xFF3B30FF
+pub const COLOR_GREEN: u32 = 0x34C759FF
+pub const COLOR_BLUE: u32 = 0x007AFFFF
+pub const COLOR_INDIGO: u32 = 0x5856D6FF
+pub const COLOR_ORANGE: u32 = 0xFF9500FF
+pub const COLOR_PURPLE: u32 = 0xAF52DEFF
+pub const COLOR_WHITE: u32 = 0xFFFFFFFF
+
+pub fn node(take key: String, take kind: NodeKind) -> Node {
+  Node(key: take key, pad_h: 0.0, pad_v: 0.0, kind: take kind)
+}
+
+pub fn padded(take n: Node, h: f32, v: f32) -> Node {
+  let Node(key: take k, pad_h: _, pad_v: _, kind: take kd) = take n
+  Node(key: take k, pad_h: h, pad_v: v, kind: take kd)
+}
+
+pub fn vstack(take key: String, spacing: f32, align: Align, take children: List[Node]) -> Node {
+  node(take key, VStack(spacing: spacing, align: align, children: take children))
+}
+
+pub fn hstack(take key: String, spacing: f32, align: Align, take children: List[Node]) -> Node {
+  node(take key, HStack(spacing: spacing, align: align, children: take children))
+}
+
+pub fn zstack(take key: String, take children: List[Node]) -> Node {
+  node(take key, ZStack(children: take children))
+}
+
+pub fn scroll(take key: String, take children: List[Node]) -> Node {
+  node(take key, ScrollView(children: take children))
+}
+
+pub fn text(take key: String, take content: String) -> Node {
+  node(take key, Text(content: take content, font: Body, color: COLOR_DEFAULT, bold: false, align: Leading))
+}
+
+pub fn styled_text(
+  take key: String,
+  take content: String,
+  font: FontStyle,
+  color: u32,
+  bold: bool,
+  align: Align,
+) -> Node {
+  node(take key, Text(content: take content, font: font, color: color, bold: bold, align: align))
+}
+
+pub fn button(
+  take action: String,
+  take label: String,
+  style: ButtonStyle,
+  take symbol: String,
+  tint: u32,
+) -> Node {
+  let key = string.from(action)
+  node(take key, Button(action: take action, label: take label, style: style, symbol: take symbol, tint: tint))
+}
+
+pub fn text_field(take field_id: String, take placeholder: String, take value: String) -> Node {
+  let key = string.from(field_id)
+  node(take key, TextField(field_id: take field_id, placeholder: take placeholder, text: take value, multiline: false))
+}
+
+pub fn multiline_field(take field_id: String, take placeholder: String, take value: String) -> Node {
+  let key = string.from(field_id)
+  node(take key, TextField(field_id: take field_id, placeholder: take placeholder, text: take value, multiline: true))
+}
+
+pub fn spacer(take key: String) -> Node {
+  node(take key, Spacer)
+}
+
+pub fn divider(take key: String) -> Node {
+  node(take key, Divider)
+}
+
+pub fn card(take key: String, bg: u32, radius: f32, padding: f32, take children: List[Node]) -> Node {
+  node(take key, Card(bg: bg, radius: radius, padding: padding, children: take children))
+}
+
+pub fn badge(take key: String, take label: String, bg: u32, fg: u32) -> Node {
+  node(take key, Badge(text: take label, bg: bg, fg: fg))
+}
+
+pub fn icon(take key: String, take symbol: String, size: f32, color: u32) -> Node {
+  node(take key, Icon(symbol: take symbol, size: size, color: color))
+}
+
+pub fn tab_item(take title: String, take symbol: String, take content: Node) -> TabItem {
+  TabItem(title: take title, symbol: take symbol, content: take content)
+}
+
+pub fn tab_view(take tab_id: String, selected: u32, take tabs: List[TabItem]) -> Node {
+  let key = string.from(tab_id)
+  node(take key, TabView(tab_id: take tab_id, selected: selected, tabs: take tabs))
+}
+
+pub fn nav_stack(take key: String, take title: String, take content: Node) -> Node {
+  let mut children: List[Node] = list.new()
+  list.push(mut children, take content)
+  node(take key, NavStack(title: take title, children: take children))
+}
+
+pub fn list_row(take row_id: String, take delete_action: String, take content: Node) -> Node {
+  let key = string.from(row_id)
+  let mut children: List[Node] = list.new()
+  list.push(mut children, take content)
+  node(take key, ListRow(row_id: take row_id, delete_action: take delete_action, children: take children))
+}
+
+pub fn toggle(take toggle_id: String, take label: String, on: bool) -> Node {
+  let key = string.from(toggle_id)
+  node(take key, Toggle(toggle_id: take toggle_id, label: take label, on: on))
+}
+
+pub fn empty(take key: String) -> Node {
+  node(take key, Empty)
+}
+
+pub fn metal_canvas(
+  take canvas_id: String,
+  shader: MetalShader,
+  palette: MetalPalette,
+  speed: f32,
+  detail: f32,
+  yaw: f32,
+  pitch: f32,
+  paused: bool,
+  height: f32,
+) -> Node {
+  let key = string.from(canvas_id)
+  node(take key, MetalCanvas(
+    canvas_id: take canvas_id,
+    shader: shader,
+    palette: palette,
+    speed: speed,
+    detail: detail,
+    yaw: yaw,
+    pitch: pitch,
+    paused: paused,
+    height: height,
+  ))
+}
+
+pub fn slider(
+  take slider_id: String,
+  take label: String,
+  value: f32,
+  min_val: f32,
+  max_val: f32,
+) -> Node {
+  let key = string.from(slider_id)
+  node(take key, Slider(
+    slider_id: take slider_id,
+    label: take label,
+    value: value,
+    min_val: min_val,
+    max_val: max_val,
+  ))
+}

@@ -1,0 +1,43 @@
+@test
+fn roundtrips_events_and_commands(app: Foreign[ios.Ios]) -> Result[(), ios.Error] waits {
+  let session = ios.attach(app)?
+
+  // 1. Render a view tree into the outbound C command queue and drain it back.
+  let mut kids: List[ui.Node] = list.new()
+  list.push(mut kids, ui.styled_text("title", "Hello iOS", LargeTitle, ui.COLOR_DEFAULT, true, Center))
+  list.push(mut kids, ui.button("inc", "+1", Primary, "plus", ui.COLOR_BLUE))
+  let root = ui.nav_stack("root", "Counter", ui.vstack("body", 16.0, Center, take kids))
+
+  ios.render(session, root)?
+  let Some(take cmd) = ios.drain_local_command(session)? else {
+    fail("expected committed command bytes")
+  }
+  if list.len(cmd) < 20 || cmd[0] != protocol.OP_RENDER_TREE {
+    fail("unexpected render command frame")
+  }
+
+  // 2. Push synthetic tap & text events and read them through `waits` next_event.
+  ios.push_local_event(session, protocol.encode_tap_event("inc"))?
+  let Some(take ev1) = ios.next_event(session, 1000)? else {
+    fail("expected tap event")
+  }
+  match take ev1 {
+    Tap(action: a) => {
+      if a != "inc" { fail("wrong tap action") }
+    }
+    _ => fail("expected Tap variant"),
+  }
+
+  ios.push_local_event(session, protocol.encode_text_changed_event("draft", "buy milk"))?
+  let Some(take ev2) = ios.next_event(session, 1000)? else {
+    fail("expected text changed event")
+  }
+  match take ev2 {
+    TextChanged(field_id: fid, text: txt) => {
+      if fid != "draft" || txt != "buy milk" { fail("wrong text changed payload") }
+    }
+    _ => fail("expected TextChanged variant"),
+  }
+
+  Ok(())
+}

@@ -1,0 +1,18 @@
+[package]
+name = "metal_studio"
+major = 1
+charge = "charge-v1"
+
+[dependencies]
+std = { major = 1 }
+ios = { major = 1, path = "../../package" }
+
+[sources]
+"main.hirsel" = "main"
+
+[tests]
+limit = 67108864
+grants = ["Foreign=ios@1/ios/Ios", "Tasks", "Clock"]
+
+[tests.sources]
+"tests.hirsel" = "tests"

@@ -1,0 +1,22 @@
+# hirsel.lock: written by hirsel; do not edit.
+version = 1
+
+[[package]]
+id = "counter_notes@1"
+source = "member:examples/counter-notes"
+edges = ["ios@1", "std@1"]
+
+[[package]]
+id = "ios@1"
+source = "member:package"
+edges = ["std@1"]
+
+[[package]]
+id = "metal_studio@1"
+source = "member:examples/metal-studio"
+edges = ["ios@1", "std@1"]
+
+[[package]]
+id = "std@1"
+source = "toolchain"
+edges = []

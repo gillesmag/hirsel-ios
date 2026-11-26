@@ -1,0 +1,544 @@
+// Counter & Notes — a native iOS app written directly in Hirsel!
+// Uses explicit capabilities:
+//   app   : Foreign[ios.Ios]  -> native SwiftUI host bridge
+//   docs  : Dir               -> iOS app sandbox Documents/ persistence (O_RESOLVE_BENEATH + F_FULLFSYNC)
+//   clock : Clock             -> monotonic timestamps
+//   tasks : Tasks             -> structured concurrency
+
+pub type Note: send {
+  id: u64,
+  title: String,
+  body: String,
+}
+
+pub type AppState: send {
+  tab: u32,
+  count: i64,
+  step_by_five: bool,
+  history: List[String],
+  draft_title: String,
+  draft_body: String,
+  next_note_id: u64,
+  notes: List[Note],
+  saved_banner: String,
+}
+
+pub fn initial_state() -> AppState {
+  let mut notes: List[Note] = list.new()
+  list.push(mut notes, Note(
+    id: 1,
+    title: "Welcome to Hirsel on iOS",
+    body: "Native arm64 Mach-O compiled by Hirsel, rendered by SwiftUI with zero GC and explicit capabilities.",
+  ))
+  list.push(mut notes, Note(
+    id: 2,
+    title: "Crash-safe sandbox storage",
+    body: "Notes persist to your iOS Documents folder via Hirsel's Dir capability using F_FULLFSYNC.",
+  ))
+  AppState(
+    tab: 0,
+    count: 0,
+    step_by_five: false,
+    history: list.new(),
+    draft_title: string.new(),
+    draft_body: string.new(),
+    next_note_id: 3,
+    notes: take notes,
+    saved_banner: string.new(),
+  )
+}
+
+fn i64_to_string(v: i64) -> String {
+  let mut s = string.new()
+  if v < 0 {
+    string.push(mut s, "-")
+    let mag: u64 = option.unwrap(int.try_narrow(0 - v))
+    string.push_u64(mut s, mag)
+  } else {
+    let mag: u64 = option.unwrap(int.try_narrow(v))
+    string.push_u64(mut s, mag)
+  }
+  take s
+}
+
+fn u64_to_string(v: u64) -> String {
+  let mut s = string.new()
+  string.push_u64(mut s, v)
+  take s
+}
+
+fn make_key(prefix: String, id: u64) -> String {
+  let mut s = string.from(prefix)
+  string.push_u64(mut s, id)
+  take s
+}
+
+fn trim_newline(s: String) -> String {
+  let raw = string.as_bytes(s)
+  let mut end = list.len(raw)
+  while end > 0 && (raw[end - 1] == 10 || raw[end - 1] == 13) {
+    end -= 1
+  }
+  let mut out: Bytes = list.with_capacity(end)
+  list.append(mut out, list.slice(raw, 0, end))
+  match string.from_utf8(take out) {
+    Ok(take res) => take res,
+    Error(_) => string.new(),
+  }
+}
+
+fn is_blank(s: String) -> bool {
+  let raw = string.as_bytes(s)
+  let mut i: u64 = 0
+  while i < list.len(raw) {
+    let b = raw[i]
+    if b != 32 && b != 9 && b != 10 && b != 13 {
+      return false
+    }
+    i += 1
+  }
+  true
+}
+
+// Simple line-delimited persistence format inside sandbox Dir ("notes.tsv"):
+// Each note is: <id>\t<title>\t<body>\n (tabs/newlines escaped as spaces).
+fn sanitize_field(s: String) -> String {
+  let raw = string.as_bytes(s)
+  let mut out: Bytes = list.with_capacity(list.len(raw))
+  let mut i: u64 = 0
+  while i < list.len(raw) {
+    let b = raw[i]
+    if b == 9 || b == 10 || b == 13 {
+      list.push(mut out, (32 : u8))
+    } else {
+      list.push(mut out, b)
+    }
+    i += 1
+  }
+  match string.from_utf8(take out) {
+    Ok(take res) => take res,
+    Error(_) => string.new(),
+  }
+}
+
+pub fn serialize_notes(notes: List[Note]) -> Bytes {
+  let mut s = string.new()
+  for n in notes {
+    string.push_u64(mut s, n.id)
+    string.push(mut s, "\t")
+    string.push(mut s, sanitize_field(n.title))
+    string.push(mut s, "\t")
+    string.push(mut s, sanitize_field(n.body))
+    string.push(mut s, "\n")
+  }
+  string.into_bytes(take s)
+}
+
+pub fn deserialize_notes(raw: Bytes) -> (List[Note], u64) {
+  let mut notes: List[Note] = list.new()
+  let mut max_id: u64 = 0
+  let total = list.len(raw)
+  let mut start: u64 = 0
+  while start < total {
+    let mut end = start
+    while end < total && raw[end] != 10 {
+      end += 1
+    }
+    if end > start {
+      // Split line into 3 tab-separated fields: id, title, body
+      let mut tab1 = start
+      while tab1 < end && raw[tab1] != 9 {
+        tab1 += 1
+      }
+      let mut tab2 = if tab1 < end { tab1 + 1 } else { end }
+      while tab2 < end && raw[tab2] != 9 {
+        tab2 += 1
+      }
+      if tab1 < end && tab2 < end {
+        let mut id_bytes: Bytes = list.new()
+        list.append(mut id_bytes, list.slice(raw, start, tab1))
+        let mut title_bytes: Bytes = list.new()
+        list.append(mut title_bytes, list.slice(raw, tab1 + 1, tab2))
+        let mut body_bytes: Bytes = list.new()
+        list.append(mut body_bytes, list.slice(raw, tab2 + 1, end))
+        if let Ok(take id_str) = string.from_utf8(take id_bytes) {
+          if let Ok(id_val) = (int.parse(id_str) : Result[u64, ParseError]) {
+            let title_str = match string.from_utf8(take title_bytes) {
+              Ok(take t) => take t,
+              Error(_) => string.new(),
+            }
+            let body_str = match string.from_utf8(take body_bytes) {
+              Ok(take b) => take b,
+              Error(_) => string.new(),
+            }
+            if id_val > max_id {
+              max_id = id_val
+            }
+            list.push(mut notes, Note(id: id_val, title: take title_str, body: take body_str))
+          }
+        }
+      }
+    }
+    start = end + 1
+  }
+  (take notes, max_id + 1)
+}
+
+fn load_notes_from_dir(docs: Dir, mut state: AppState) waits {
+  match std.file.read(docs, "notes.tsv") {
+    Ok(take raw) => {
+      let (take loaded, next_id) = deserialize_notes(raw)
+      if list.len(loaded) > 0 {
+        state.notes = take loaded
+        state.next_note_id = next_id
+      }
+    }
+    Error(_) => {}
+  }
+}
+
+fn save_notes_to_dir(docs: Dir, notes: List[Note]) waits {
+  let payload = serialize_notes(notes)
+  let _ = std.file.replace(docs, "notes.tsv", payload)
+}
+
+fn push_history(mut state: AppState, take entry: String) {
+  let mut next: List[String] = list.new()
+  list.push(mut next, take entry)
+  let mut i: u64 = 0
+  while i < list.len(state.history) && i < 4 {
+    list.push(mut next, string.from(state.history[i]))
+    i += 1
+  }
+  state.history = take next
+}
+
+fn parse_delete_id(action: String) -> Option[u64] {
+  let raw = string.as_bytes(action)
+  // Prefix is "del:" (4 bytes)
+  if list.len(raw) <= 4 {
+    return None
+  }
+  if raw[0] != 100 || raw[1] != 101 || raw[2] != 108 || raw[3] != 58 {
+    return None
+  }
+  let mut tail: Bytes = list.new()
+  list.append(mut tail, list.slice(raw, 4, list.len(raw)))
+  let Ok(take num_str) = string.from_utf8(take tail) else {
+    return None
+  }
+  match (int.parse(num_str) : Result[u64, ParseError]) {
+    Ok(id) => Some(id),
+    Error(_) => None,
+  }
+}
+
+pub type UpdateEffect: key = NoEffect
+  | HapticOnly(ios.ui.HapticStyle)
+  | SavedNotes(ios.ui.HapticStyle, bool)
+
+pub fn apply_event(mut state: AppState, take ev: ios.protocol.Event) -> UpdateEffect {
+  let step: i64 = if state.step_by_five { 5 } else { 1 }
+  match take ev {
+    TabSelected(tab_id: _, index: idx) => {
+      state.tab = idx
+      HapticOnly(Selection)
+    }
+    ToggleChanged(toggle_id: tid, on: is_on) => {
+      if tid == "step_five" {
+        state.step_by_five = is_on
+        return HapticOnly(Selection)
+      }
+      NoEffect
+    }
+    TextChanged(field_id: fid, text: take txt) => {
+      if fid == "note_title" {
+        state.draft_title = take txt
+        state.saved_banner = string.new()
+      } else if fid == "note_body" {
+        state.draft_body = take txt
+        state.saved_banner = string.new()
+      }
+      NoEffect
+    }
+    TextSubmit(field_id: fid, text: take txt) => {
+      if fid == "note_title" {
+        state.draft_title = take txt
+      }
+      NoEffect
+    }
+    Tap(action: act) => {
+      if act == "inc" {
+        state.count += step
+        let mut msg = string.from("+")
+        string.push(mut msg, i64_to_string(step))
+        string.push(mut msg, "  ->  ")
+        string.push(mut msg, i64_to_string(state.count))
+        push_history(mut state, take msg)
+        return HapticOnly(Light)
+      }
+      if act == "dec" {
+        state.count -= step
+        let mut msg = string.from("-")
+        string.push(mut msg, i64_to_string(step))
+        string.push(mut msg, "  ->  ")
+        string.push(mut msg, i64_to_string(state.count))
+        push_history(mut state, take msg)
+        return HapticOnly(Light)
+      }
+      if act == "double" {
+        state.count = state.count * 2
+        let mut msg = string.from("x2  ->  ")
+        string.push(mut msg, i64_to_string(state.count))
+        push_history(mut state, take msg)
+        return HapticOnly(Medium)
+      }
+      if act == "reset" {
+        state.count = 0
+        push_history(mut state, "Reset  ->  0")
+        return HapticOnly(Warning)
+      }
+      if act == "add_note" {
+        let title_clean = trim_newline(state.draft_title)
+        let body_clean = trim_newline(state.draft_body)
+        if is_blank(title_clean) && is_blank(body_clean) {
+          state.saved_banner = "Enter a title or note first"
+          return HapticOnly(Error)
+        }
+        let final_title = if is_blank(title_clean) {
+          string.from("Untitled Note")
+        } else {
+          take title_clean
+        }
+        let id = state.next_note_id
+        state.next_note_id += 1
+        let mut next: List[Note] = list.new()
+        list.push(mut next, Note(id: id, title: take final_title, body: take body_clean))
+        for existing in state.notes {
+          list.push(mut next, Note(
+            id: existing.id,
+            title: string.from(existing.title),
+            body: string.from(existing.body),
+          ))
+        }
+        state.notes = take next
+        state.draft_title = string.new()
+        state.draft_body = string.new()
+        state.saved_banner = "Saved to iOS sandbox"
+        return SavedNotes(Success, true)
+      }
+      if let Some(target_id) = parse_delete_id(act) {
+        let mut kept: List[Note] = list.new()
+        for existing in state.notes {
+          if existing.id != target_id {
+            list.push(mut kept, Note(
+              id: existing.id,
+              title: string.from(existing.title),
+              body: string.from(existing.body),
+            ))
+          }
+        }
+        state.notes = take kept
+        state.saved_banner = "Note deleted"
+        return SavedNotes(Medium, false)
+      }
+      NoEffect
+    }
+    _ => NoEffect,
+  }
+}
+
+fn counter_tab_view(state: AppState) -> ios.ui.Node {
+  let mut sections: List[ios.ui.Node] = list.new()
+
+  // Hero counter card
+  let mut hero_children: List[ios.ui.Node] = list.new()
+
+  let mut badge_row: List[ios.ui.Node] = list.new()
+  let status_label = if state.count == 0 {
+    string.from("ZERO")
+  } else if state.count > 0 {
+    string.from("POSITIVE")
+  } else {
+    string.from("NEGATIVE")
+  }
+  let status_color = if state.count == 0 {
+    ios.ui.COLOR_INDIGO
+  } else if state.count > 0 {
+    ios.ui.COLOR_GREEN
+  } else {
+    ios.ui.COLOR_ORANGE
+  }
+  list.push(mut badge_row, ios.ui.badge("status_badge", take status_label, status_color, ios.ui.COLOR_WHITE))
+  let parity_label = if state.count % 2 == 0 { string.from("EVEN") } else { string.from("ODD") }
+  list.push(mut badge_row, ios.ui.badge("parity_badge", take parity_label, ios.ui.COLOR_BLUE, ios.ui.COLOR_WHITE))
+  list.push(mut hero_children, ios.ui.hstack("badges", 8.0, Center, take badge_row))
+
+  list.push(mut hero_children, ios.ui.padded(
+    ios.ui.styled_text("count_value", i64_to_string(state.count), HeroNumber, ios.ui.COLOR_DEFAULT, true, Center),
+    0.0,
+    8.0,
+  ))
+
+  let step_caption = if state.step_by_five {
+    string.from("Increment step: +/- 5")
+  } else {
+    string.from("Increment step: +/- 1")
+  }
+  list.push(mut hero_children, ios.ui.styled_text("step_caption", take step_caption, Subheadline, ios.ui.COLOR_SECONDARY, false, Center))
+
+  let mut btn_row: List[ios.ui.Node] = list.new()
+  let dec_lbl = if state.step_by_five { string.from("-5") } else { string.from("-1") }
+  let inc_lbl = if state.step_by_five { string.from("+5") } else { string.from("+1") }
+  list.push(mut btn_row, ios.ui.button("dec", take dec_lbl, Secondary, "minus", ios.ui.COLOR_ORANGE))
+  list.push(mut btn_row, ios.ui.button("inc", take inc_lbl, Primary, "plus", ios.ui.COLOR_BLUE))
+  list.push(mut btn_row, ios.ui.button("double", "x2", Secondary, "multiply", ios.ui.COLOR_INDIGO))
+  list.push(mut btn_row, ios.ui.button("reset", "Reset", Destructive, "arrow.counterclockwise", ios.ui.COLOR_RED))
+  list.push(mut hero_children, ios.ui.padded(ios.ui.hstack("controls", 10.0, Center, take btn_row), 0.0, 6.0))
+
+  let mut hero_wrap: List[ios.ui.Node] = list.new()
+  list.push(mut hero_wrap, ios.ui.vstack("hero_inner", 10.0, Center, take hero_children))
+  list.push(mut sections, ios.ui.card("hero_card", ios.ui.COLOR_CARD_BG, 20.0, 20.0, take hero_wrap))
+
+  // Settings card
+  let mut settings_children: List[ios.ui.Node] = list.new()
+  list.push(mut settings_children, ios.ui.toggle("step_five", "Step by 5", state.step_by_five))
+  list.push(mut sections, ios.ui.card("settings_card", ios.ui.COLOR_CARD_BG, 16.0, 16.0, take settings_children))
+
+  // Recent history card
+  let mut hist_children: List[ios.ui.Node] = list.new()
+  list.push(mut hist_children, ios.ui.styled_text("hist_hdr", "Recent Activity", Headline, ios.ui.COLOR_DEFAULT, true, Leading))
+  if list.len(state.history) == 0 {
+    list.push(mut hist_children, ios.ui.styled_text("hist_empty", "Tap +1 or -1 to record changes.", Subheadline, ios.ui.COLOR_SECONDARY, false, Leading))
+  } else {
+    let mut i: u64 = 0
+    while i < list.len(state.history) {
+      list.push(mut hist_children, ios.ui.styled_text(
+        make_key("hist_", i),
+        string.from(state.history[i]),
+        Monospaced,
+        ios.ui.COLOR_SECONDARY,
+        false,
+        Leading,
+      ))
+      i += 1
+    }
+  }
+  list.push(mut sections, ios.ui.card("hist_card", ios.ui.COLOR_CARD_BG, 16.0, 16.0, take hist_children))
+
+  let content = ios.ui.padded(ios.ui.scroll("counter_scroll", take sections), 16.0, 12.0)
+  ios.ui.nav_stack("counter_nav", "Counter", take content)
+}
+
+fn notes_tab_view(state: AppState) -> ios.ui.Node {
+  let mut sections: List[ios.ui.Node] = list.new()
+
+  // Composer card
+  let mut comp: List[ios.ui.Node] = list.new()
+  let mut comp_hdr: List[ios.ui.Node] = list.new()
+  list.push(mut comp_hdr, ios.ui.icon("new_note_ic", "square.and.pencil", 18.0, ios.ui.COLOR_BLUE))
+  list.push(mut comp_hdr, ios.ui.styled_text("new_note_lbl", "New Note", Headline, ios.ui.COLOR_DEFAULT, true, Leading))
+  list.push(mut comp_hdr, ios.ui.spacer("comp_sp"))
+  let mut count_str = u64_to_string(list.len(state.notes))
+  string.push(mut count_str, " saved")
+  list.push(mut comp_hdr, ios.ui.badge("note_count_badge", take count_str, ios.ui.COLOR_INDIGO, ios.ui.COLOR_WHITE))
+  list.push(mut comp, ios.ui.hstack("comp_hdr", 8.0, Center, take comp_hdr))
+
+  list.push(mut comp, ios.ui.text_field("note_title", "Title", string.from(state.draft_title)))
+  list.push(mut comp, ios.ui.multiline_field("note_body", "Write a note...", string.from(state.draft_body)))
+
+  let mut action_row: List[ios.ui.Node] = list.new()
+  list.push(mut action_row, ios.ui.button("add_note", "Add Note", Primary, "plus.circle.fill", ios.ui.COLOR_BLUE))
+  if string.byte_len(state.saved_banner) > 0 {
+    list.push(mut action_row, ios.ui.spacer("banner_sp"))
+    list.push(mut action_row, ios.ui.styled_text("banner", string.from(state.saved_banner), Caption, ios.ui.COLOR_GREEN, true, Trailing))
+  }
+  list.push(mut comp, ios.ui.hstack("comp_actions", 10.0, Center, take action_row))
+
+  list.push(mut sections, ios.ui.card("composer_card", ios.ui.COLOR_CARD_BG, 18.0, 16.0, take comp))
+
+  // Notes list
+  if list.len(state.notes) == 0 {
+    let mut empty_kids: List[ios.ui.Node] = list.new()
+    list.push(mut empty_kids, ios.ui.icon("empty_ic", "note.text", 32.0, ios.ui.COLOR_SECONDARY))
+    list.push(mut empty_kids, ios.ui.styled_text("empty_lbl", "No notes yet. Add your first note above!", Subheadline, ios.ui.COLOR_SECONDARY, false, Center))
+    let mut wrap: List[ios.ui.Node] = list.new()
+    list.push(mut wrap, ios.ui.vstack("empty_v", 8.0, Center, take empty_kids))
+    list.push(mut sections, ios.ui.card("empty_notes_card", ios.ui.COLOR_CARD_BG, 16.0, 24.0, take wrap))
+  } else {
+    for n in state.notes {
+      let mut row_kids: List[ios.ui.Node] = list.new()
+      list.push(mut row_kids, ios.ui.styled_text(
+        make_key("nt_", n.id),
+        string.from(n.title),
+        Headline,
+        ios.ui.COLOR_DEFAULT,
+        true,
+        Leading,
+      ))
+      if string.byte_len(n.body) > 0 {
+        list.push(mut row_kids, ios.ui.styled_text(
+          make_key("nb_", n.id),
+          string.from(n.body),
+          Subheadline,
+          ios.ui.COLOR_SECONDARY,
+          false,
+          Leading,
+        ))
+      }
+      let row_content = ios.ui.vstack(make_key("nv_", n.id), 4.0, Leading, take row_kids)
+      list.push(mut sections, ios.ui.list_row(
+        make_key("note_row_", n.id),
+        make_key("del:", n.id),
+        take row_content,
+      ))
+    }
+  }
+
+  let content = ios.ui.padded(ios.ui.scroll("notes_scroll", take sections), 16.0, 12.0)
+  ios.ui.nav_stack("notes_nav", "Notes", take content)
+}
+
+pub fn render_app(state: AppState) -> ios.ui.Node {
+  let mut tabs: List[ios.ui.TabItem] = list.new()
+  list.push(mut tabs, ios.ui.tab_item("Counter", "plus.forwardslash.minus", counter_tab_view(state)))
+  list.push(mut tabs, ios.ui.tab_item("Notes", "note.text", notes_tab_view(state)))
+  ios.ui.tab_view("main_tabs", state.tab, take tabs)
+}
+
+pub fn main(
+  app: Foreign[ios.Ios],
+  docs: Dir,
+  clock: Clock,
+  tasks: Tasks,
+) -> Result[(), ios.Error] waits {
+  let _ = host.mono_ns(clock)
+  let _ = tasks
+  let session = ios.attach(app)?
+  let mut state = initial_state()
+  load_notes_from_dir(docs, mut state)
+  ios.render(session, render_app(state))?
+
+  while true {
+    match ios.next_event(session, 0)? {
+      Some(take ev) => {
+        match apply_event(mut state, take ev) {
+          NoEffect => {}
+          HapticOnly(h) => {
+            let _ = ios.haptic(session, h)
+          }
+          SavedNotes(h, dismiss) => {
+            save_notes_to_dir(docs, state.notes)
+            let _ = ios.haptic(session, h)
+            if dismiss {
+              let _ = ios.dismiss_keyboard(session)
+            }
+          }
+        }
+        ios.render(session, render_app(state))?
+      }
+      None => {}
+    }
+  }
+  Ok(())
+}

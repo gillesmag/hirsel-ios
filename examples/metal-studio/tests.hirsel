@@ -1,0 +1,36 @@
+@test
+fn metal_studio_state_transitions() -> Result[(), ()] {
+  let mut state = main.initial_state()
+  if state.shader != RaymarchMetaballs || state.palette != Nebula {
+    fail("unexpected initial shader or palette")
+  }
+
+  let _ = main.apply_event(mut state, Tap(action: "shader_mesh"))
+  let _ = main.apply_event(mut state, Tap(action: "pal_gold"))
+  let _ = main.apply_event(mut state, SliderChanged(slider_id: "speed", value: 2.25))
+  let _ = main.apply_event(mut state, CanvasDrag(canvas_id: "metal_viewport", dx: 0.5, dy: -0.2))
+  if state.shader != SpinningCube3D || state.palette != Gold {
+    fail("shader or palette did not update")
+  }
+  if float.lt(state.speed, 2.2) || float.gt(state.speed, 2.3) {
+    fail("speed slider did not update")
+  }
+
+  let _ = main.apply_event(mut state, Tap(action: "toggle_pause"))
+  if !state.paused {
+    fail("expected paused == true")
+  }
+
+  let _ = main.apply_event(mut state, Tap(action: "reset_scene"))
+  if state.paused || !float.eq(state.speed, 1.0) {
+    fail("reset did not restore defaults")
+  }
+
+  // Verify the rendered tree encodes cleanly to binary wire bytes
+  let tree = main.render_app(state)
+  let encoded = ios.protocol.encode_render_tree(tree)
+  if list.len(encoded) < 128 {
+    fail("encoded render tree unexpectedly small")
+  }
+  Ok(())
+}

@@ -1,0 +1,40 @@
+@test
+fn counter_and_notes_state_machine() -> Result[(), ()] {
+  let mut state = main.initial_state()
+  if state.count != 0 || list.len(state.notes) != 2 {
+    fail("unexpected initial state")
+  }
+
+  let _ = main.apply_event(mut state, Tap(action: "inc"))
+  let _ = main.apply_event(mut state, Tap(action: "inc"))
+  let _ = main.apply_event(mut state, ToggleChanged(toggle_id: "step_five", on: true))
+  let _ = main.apply_event(mut state, Tap(action: "inc"))
+  if state.count != 7 {
+    fail("expected count == 7")
+  }
+
+  let _ = main.apply_event(mut state, TextChanged(field_id: "note_title", text: "Groceries"))
+  let _ = main.apply_event(mut state, TextChanged(field_id: "note_body", text: "Apples and coffee"))
+  let _ = main.apply_event(mut state, Tap(action: "add_note"))
+  if list.len(state.notes) != 3 {
+    fail("expected 3 notes after add")
+  }
+  if state.notes[0].title != "Groceries" {
+    fail("newest note should appear first")
+  }
+
+  // Round-trip serialization
+  let encoded = main.serialize_notes(state.notes)
+  let (take decoded, next_id) = main.deserialize_notes(encoded)
+  if list.len(decoded) != 3 || next_id != 4 {
+    fail("serialization round-trip mismatch")
+  }
+
+  // Delete note #3
+  let _ = main.apply_event(mut state, Tap(action: "del:3"))
+  if list.len(state.notes) != 2 {
+    fail("expected 2 notes after delete")
+  }
+
+  Ok(())
+}

@@ -1,0 +1,13 @@
+pub fn attach(f: Foreign[ios.Ios]) -> Option[foreign.Ptr[ios.SessionHandle]]
+
+pub fn detach(f: Foreign[ios.Ios], take s: foreign.Ptr[ios.SessionHandle]) -> i32
+
+pub fn commit(f: Foreign[ios.Ios], s: foreign.Ptr[ios.SessionHandle], data: Bytes) -> i32
+
+pub fn next_event(f: Foreign[ios.Ios], s: foreign.Ptr[ios.SessionHandle], timeout_ms: u32, mut out: Bytes) -> i32 waits
+
+pub fn wake(f: Foreign[ios.Ios], s: foreign.Ptr[ios.SessionHandle]) -> i32
+
+pub fn push_local_event(f: Foreign[ios.Ios], s: foreign.Ptr[ios.SessionHandle], data: Bytes) -> i32
+
+pub fn drain_local_command(f: Foreign[ios.Ios], s: foreign.Ptr[ios.SessionHandle], mut out: Bytes) -> i32

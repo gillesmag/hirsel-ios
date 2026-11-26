@@ -1,0 +1,416 @@
+// Compact little-endian binary protocol shared between Hirsel and the SwiftUI iOS Host.
+
+pub type LifecyclePhase: key = Launched
+  | Active
+  | Inactive
+  | Background
+  | MemoryWarning
+  | Terminate
+
+pub type Event: send = Tap(action: String)
+  | TextChanged(field_id: String, text: String)
+  | TextSubmit(field_id: String, text: String)
+  | ToggleChanged(toggle_id: String, on: bool)
+  | TabSelected(tab_id: String, index: u32)
+  | Lifecycle(phase: LifecyclePhase)
+  | Viewport(width: f32, height: f32, dark: bool)
+  | SliderChanged(slider_id: String, value: f32)
+  | CanvasDrag(canvas_id: String, dx: f32, dy: f32)
+
+pub const OP_RENDER_TREE: u8 = 1
+pub const OP_HAPTIC: u8 = 2
+pub const OP_DISMISS_KEYBOARD: u8 = 3
+
+pub const EV_TAP: u8 = 1
+pub const EV_TEXT_CHANGED: u8 = 2
+pub const EV_TEXT_SUBMIT: u8 = 3
+pub const EV_TOGGLE_CHANGED: u8 = 4
+pub const EV_TAB_SELECTED: u8 = 5
+pub const EV_LIFECYCLE: u8 = 6
+pub const EV_VIEWPORT: u8 = 7
+pub const EV_SLIDER_CHANGED: u8 = 8
+pub const EV_CANVAS_DRAG: u8 = 9
+
+fn put_u8(mut out: Bytes, v: u8) {
+  list.push(mut out, v)
+}
+
+fn put_u32(mut out: Bytes, v: u32) {
+  list.put_word_le(mut out, v)
+}
+
+fn put_f32(mut out: Bytes, v: f32) {
+  list.put_word_le(mut out, float.to_bits32(v))
+}
+
+fn put_bool(mut out: Bytes, v: bool) {
+  if v {
+    list.push(mut out, (1 : u8))
+  } else {
+    list.push(mut out, (0 : u8))
+  }
+}
+
+fn put_str(mut out: Bytes, s: String) {
+  let raw = string.as_bytes(s)
+  let len: u32 = int.narrow(list.len(raw))
+  put_u32(mut out, len)
+  list.append(mut out, raw)
+}
+
+fn align_code(a: ui.Align) -> u8 {
+  match a {
+    Leading => 0,
+    Center => 1,
+    Trailing => 2,
+  }
+}
+
+fn font_code(f: ui.FontStyle) -> u8 {
+  match f {
+    Body => 0,
+    LargeTitle => 1,
+    Title => 2,
+    Title2 => 3,
+    Headline => 4,
+    Subheadline => 5,
+    Callout => 6,
+    Caption => 7,
+    Footnote => 8,
+    Monospaced => 9,
+    HeroNumber => 10,
+  }
+}
+
+fn button_style_code(s: ui.ButtonStyle) -> u8 {
+  match s {
+    Default => 0,
+    Primary => 1,
+    Secondary => 2,
+    Destructive => 3,
+    Plain => 4,
+  }
+}
+
+fn haptic_code(h: ui.HapticStyle) -> u8 {
+  match h {
+    Light => 0,
+    Medium => 1,
+    Heavy => 2,
+    Success => 3,
+    Warning => 4,
+    Error => 5,
+    Selection => 6,
+  }
+}
+
+fn metal_shader_code(s: ui.MetalShader) -> u8 {
+  match s {
+    RaymarchMetaballs => 0,
+    SpinningCube3D => 1,
+    FluidPlasma => 2,
+  }
+}
+
+fn metal_palette_code(p: ui.MetalPalette) -> u8 {
+  match p {
+    Nebula => 0,
+    Sunset => 1,
+    Emerald => 2,
+    Gold => 3,
+  }
+}
+
+fn encode_children(mut out: Bytes, children: List[ui.Node]) {
+  let count: u32 = int.narrow(list.len(children))
+  put_u32(mut out, count)
+  for child in children {
+    encode_node(mut out, child)
+  }
+}
+
+pub fn encode_node(mut out: Bytes, n: ui.Node) {
+  put_str(mut out, n.key)
+  put_f32(mut out, n.pad_h)
+  put_f32(mut out, n.pad_v)
+  match n.kind {
+    VStack(spacing: sp, align: al, children: ch) => {
+      put_u8(mut out, 1)
+      put_f32(mut out, sp)
+      put_u8(mut out, align_code(al))
+      encode_children(mut out, ch)
+    }
+    HStack(spacing: sp, align: al, children: ch) => {
+      put_u8(mut out, 2)
+      put_f32(mut out, sp)
+      put_u8(mut out, align_code(al))
+      encode_children(mut out, ch)
+    }
+    ZStack(children: ch) => {
+      put_u8(mut out, 3)
+      encode_children(mut out, ch)
+    }
+    ScrollView(children: ch) => {
+      put_u8(mut out, 4)
+      encode_children(mut out, ch)
+    }
+    Text(content: c, font: f, color: col, bold: b, align: al) => {
+      put_u8(mut out, 5)
+      put_str(mut out, c)
+      put_u8(mut out, font_code(f))
+      put_u32(mut out, col)
+      put_bool(mut out, b)
+      put_u8(mut out, align_code(al))
+    }
+    Button(action: act, label: lbl, style: st, symbol: sym, tint: t) => {
+      put_u8(mut out, 6)
+      put_str(mut out, act)
+      put_str(mut out, lbl)
+      put_u8(mut out, button_style_code(st))
+      put_str(mut out, sym)
+      put_u32(mut out, t)
+    }
+    TextField(field_id: fid, placeholder: ph, text: txt, multiline: ml) => {
+      put_u8(mut out, 7)
+      put_str(mut out, fid)
+      put_str(mut out, ph)
+      put_str(mut out, txt)
+      put_bool(mut out, ml)
+    }
+    Spacer => {
+      put_u8(mut out, 8)
+    }
+    Divider => {
+      put_u8(mut out, 9)
+    }
+    Card(bg: bg, radius: rad, padding: pad, children: ch) => {
+      put_u8(mut out, 10)
+      put_u32(mut out, bg)
+      put_f32(mut out, rad)
+      put_f32(mut out, pad)
+      encode_children(mut out, ch)
+    }
+    Badge(text: txt, bg: bg, fg: fg) => {
+      put_u8(mut out, 11)
+      put_str(mut out, txt)
+      put_u32(mut out, bg)
+      put_u32(mut out, fg)
+    }
+    Icon(symbol: sym, size: sz, color: col) => {
+      put_u8(mut out, 12)
+      put_str(mut out, sym)
+      put_f32(mut out, sz)
+      put_u32(mut out, col)
+    }
+    TabView(tab_id: tid, selected: sel, tabs: tabs) => {
+      put_u8(mut out, 13)
+      put_str(mut out, tid)
+      put_u32(mut out, sel)
+      let count: u32 = int.narrow(list.len(tabs))
+      put_u32(mut out, count)
+      for tab in tabs {
+        put_str(mut out, tab.title)
+        put_str(mut out, tab.symbol)
+        encode_node(mut out, tab.content)
+      }
+    }
+    NavStack(title: t, children: ch) => {
+      put_u8(mut out, 14)
+      put_str(mut out, t)
+      encode_children(mut out, ch)
+    }
+    ListRow(row_id: rid, delete_action: del, children: ch) => {
+      put_u8(mut out, 15)
+      put_str(mut out, rid)
+      put_str(mut out, del)
+      encode_children(mut out, ch)
+    }
+    Toggle(toggle_id: tid, label: lbl, on: on) => {
+      put_u8(mut out, 16)
+      put_str(mut out, tid)
+      put_str(mut out, lbl)
+      put_bool(mut out, on)
+    }
+    Empty => {
+      put_u8(mut out, 17)
+    }
+    MetalCanvas(
+      canvas_id: cid,
+      shader: sh,
+      palette: pal,
+      speed: spd,
+      detail: det,
+      yaw: yw,
+      pitch: pt,
+      paused: p,
+      height: h,
+    ) => {
+      put_u8(mut out, 18)
+      put_str(mut out, cid)
+      put_u8(mut out, metal_shader_code(sh))
+      put_u8(mut out, metal_palette_code(pal))
+      put_f32(mut out, spd)
+      put_f32(mut out, det)
+      put_f32(mut out, yw)
+      put_f32(mut out, pt)
+      put_bool(mut out, p)
+      put_f32(mut out, h)
+    }
+    Slider(slider_id: sid, label: lbl, value: val, min_val: mn, max_val: mx) => {
+      put_u8(mut out, 19)
+      put_str(mut out, sid)
+      put_str(mut out, lbl)
+      put_f32(mut out, val)
+      put_f32(mut out, mn)
+      put_f32(mut out, mx)
+    }
+  }
+}
+
+pub fn encode_render_tree(root: ui.Node) -> Bytes {
+  let mut out: Bytes = list.with_capacity(512)
+  put_u8(mut out, OP_RENDER_TREE)
+  encode_node(mut out, root)
+  take out
+}
+
+pub fn encode_haptic(style: ui.HapticStyle) -> Bytes {
+  let mut out: Bytes = list.with_capacity(4)
+  put_u8(mut out, OP_HAPTIC)
+  put_u8(mut out, haptic_code(style))
+  take out
+}
+
+pub fn encode_dismiss_keyboard() -> Bytes {
+  let mut out: Bytes = list.with_capacity(4)
+  put_u8(mut out, OP_DISMISS_KEYBOARD)
+  take out
+}
+
+pub fn encode_tap_event(action: String) -> Bytes {
+  let mut out: Bytes = list.with_capacity(32)
+  put_u8(mut out, EV_TAP)
+  put_str(mut out, action)
+  take out
+}
+
+pub fn encode_text_changed_event(field_id: String, text: String) -> Bytes {
+  let mut out: Bytes = list.with_capacity(64)
+  put_u8(mut out, EV_TEXT_CHANGED)
+  put_str(mut out, field_id)
+  put_str(mut out, text)
+  take out
+}
+
+pub fn encode_tab_selected_event(tab_id: String, index: u32) -> Bytes {
+  let mut out: Bytes = list.with_capacity(32)
+  put_u8(mut out, EV_TAB_SELECTED)
+  put_str(mut out, tab_id)
+  put_u32(mut out, index)
+  take out
+}
+
+fn read_u8(buf: Bytes, at: u64) -> Option[(u8, u64)] {
+  if at >= list.len(buf) {
+    return None
+  }
+  let v = buf[at]
+  Some((v, at + 1))
+}
+
+fn read_u32(buf: Bytes, at: u64) -> Option[(u32, u64)] {
+  if at + 4 > list.len(buf) {
+    return None
+  }
+  let v: u32 = list.word_le(buf, at)
+  Some((v, at + 4))
+}
+
+fn read_str(buf: Bytes, at: u64) -> Option[(String, u64)] {
+  let Some((len32, pos)) = read_u32(buf, at) else {
+    return None
+  }
+  let len: u64 = int.widen(len32)
+  if pos + len > list.len(buf) {
+    return None
+  }
+  let mut tmp: Bytes = list.with_capacity(len)
+  list.append(mut tmp, list.slice(buf, pos, pos + len))
+  match string.from_utf8(take tmp) {
+    Ok(take s) => Some((take s, pos + len)),
+    Error(_) => None,
+  }
+}
+
+pub fn decode_event(buf: Bytes) -> Option[Event] {
+  let Some((tag, pos0)) = read_u8(buf, 0) else {
+    return None
+  }
+  if tag == EV_TAP {
+    let Some((take action, _)) = read_str(buf, pos0) else { return None }
+    return Some(Tap(action: take action))
+  }
+  if tag == EV_TEXT_CHANGED {
+    let Some((take fid, pos1)) = read_str(buf, pos0) else { return None }
+    let Some((take txt, _)) = read_str(buf, pos1) else { return None }
+    return Some(TextChanged(field_id: take fid, text: take txt))
+  }
+  if tag == EV_TEXT_SUBMIT {
+    let Some((take fid, pos1)) = read_str(buf, pos0) else { return None }
+    let Some((take txt, _)) = read_str(buf, pos1) else { return None }
+    return Some(TextSubmit(field_id: take fid, text: take txt))
+  }
+  if tag == EV_TOGGLE_CHANGED {
+    let Some((take tid, pos1)) = read_str(buf, pos0) else { return None }
+    let Some((flag, _)) = read_u8(buf, pos1) else { return None }
+    return Some(ToggleChanged(toggle_id: take tid, on: flag != 0))
+  }
+  if tag == EV_TAB_SELECTED {
+    let Some((take tid, pos1)) = read_str(buf, pos0) else { return None }
+    let Some((idx, _)) = read_u32(buf, pos1) else { return None }
+    return Some(TabSelected(tab_id: take tid, index: idx))
+  }
+  if tag == EV_LIFECYCLE {
+    let Some((code, _)) = read_u8(buf, pos0) else { return None }
+    let phase = if code == 0 {
+      Launched
+    } else if code == 1 {
+      Active
+    } else if code == 2 {
+      Inactive
+    } else if code == 3 {
+      Background
+    } else if code == 4 {
+      MemoryWarning
+    } else {
+      Terminate
+    }
+    return Some(Lifecycle(phase: phase))
+  }
+  if tag == EV_VIEWPORT {
+    let Some((w_bits, pos1)) = read_u32(buf, pos0) else { return None }
+    let Some((h_bits, pos2)) = read_u32(buf, pos1) else { return None }
+    let Some((dark_byte, _)) = read_u8(buf, pos2) else { return None }
+    return Some(Viewport(
+      width: float.from_bits32(w_bits),
+      height: float.from_bits32(h_bits),
+      dark: dark_byte != 0,
+    ))
+  }
+  if tag == EV_SLIDER_CHANGED {
+    let Some((take sid, pos1)) = read_str(buf, pos0) else { return None }
+    let Some((val_bits, _)) = read_u32(buf, pos1) else { return None }
+    return Some(SliderChanged(slider_id: take sid, value: float.from_bits32(val_bits)))
+  }
+  if tag == EV_CANVAS_DRAG {
+    let Some((take cid, pos1)) = read_str(buf, pos0) else { return None }
+    let Some((dx_bits, pos2)) = read_u32(buf, pos1) else { return None }
+    let Some((dy_bits, _)) = read_u32(buf, pos2) else { return None }
+    return Some(CanvasDrag(
+      canvas_id: take cid,
+      dx: float.from_bits32(dx_bits),
+      dy: float.from_bits32(dy_bits),
+    ))
+  }
+  None
+}

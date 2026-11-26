@@ -1,0 +1,238 @@
+// Metal Studio — real-time 60 FPS GPU graphics on iOS driven directly by Hirsel!
+// Capabilities:
+//   app   : Foreign[ios.Ios] -> native SwiftUI + MetalKit (MTKView) host bridge
+//   docs  : Dir              -> iOS app sandbox directory
+//   clock : Clock            -> monotonic clock
+//   tasks : Tasks            -> structured concurrency
+
+pub type StudioState: send {
+  shader: ios.ui.MetalShader,
+  palette: ios.ui.MetalPalette,
+  speed: f32,
+  detail: f32,
+  yaw: f32,
+  pitch: f32,
+  paused: bool,
+}
+
+pub fn initial_state() -> StudioState {
+  StudioState(
+    shader: RaymarchMetaballs,
+    palette: Nebula,
+    speed: 1.0,
+    detail: 1.35,
+    yaw: 0.35,
+    pitch: 0.25,
+    paused: false,
+  )
+}
+
+fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+  if float.lt(v, lo) {
+    lo
+  } else if float.gt(v, hi) {
+    hi
+  } else {
+    v
+  }
+}
+
+pub fn apply_event(mut state: StudioState, take ev: ios.protocol.Event) -> Option[ios.ui.HapticStyle] {
+  match take ev {
+    Tap(action: act) => {
+      if act == "shader_raymarch" {
+        state.shader = RaymarchMetaballs
+        return Some(Selection)
+      }
+      if act == "shader_mesh" {
+        state.shader = SpinningCube3D
+        return Some(Selection)
+      }
+      if act == "shader_plasma" {
+        state.shader = FluidPlasma
+        return Some(Selection)
+      }
+      if act == "pal_nebula" {
+        state.palette = Nebula
+        return Some(Light)
+      }
+      if act == "pal_sunset" {
+        state.palette = Sunset
+        return Some(Light)
+      }
+      if act == "pal_emerald" {
+        state.palette = Emerald
+        return Some(Light)
+      }
+      if act == "pal_gold" {
+        state.palette = Gold
+        return Some(Light)
+      }
+      if act == "toggle_pause" {
+        state.paused = !state.paused
+        return Some(Medium)
+      }
+      if act == "reset_scene" {
+        state.speed = 1.0
+        state.detail = 1.35
+        state.yaw = 0.35
+        state.pitch = 0.25
+        state.paused = false
+        return Some(Warning)
+      }
+      None
+    }
+    SliderChanged(slider_id: sid, value: val) => {
+      if sid == "speed" {
+        state.speed = clamp_f32(val, 0.0, 3.0)
+      } else if sid == "detail" {
+        state.detail = clamp_f32(val, 0.5, 3.0)
+      }
+      None
+    }
+    CanvasDrag(canvas_id: _, dx: dx, dy: dy) => {
+      state.yaw = state.yaw + dx
+      state.pitch = clamp_f32(state.pitch + dy, -1.2, 1.2)
+      None
+    }
+    _ => None,
+  }
+}
+
+fn shader_title(sh: ios.ui.MetalShader) -> String {
+  match sh {
+    RaymarchMetaballs => "SDF RAYMARCH",
+    SpinningCube3D => "3D METAL MESH",
+    FluidPlasma => "FLUID PLASMA",
+  }
+}
+
+fn shader_subtitle(sh: ios.ui.MetalShader) -> String {
+  match sh {
+    RaymarchMetaballs => "64-step 3D SDF metaballs + torus with Fresnel & AO. Drag canvas to orbit.",
+    SpinningCube3D => "Indexed 3D icosahedron vertex/fragment pipeline with depth buffer & wireframe.",
+    FluidPlasma => "4-octave domain-warped fluid plasma shader. Drag canvas to pan field.",
+  }
+}
+
+fn palette_color(p: ios.ui.MetalPalette) -> u32 {
+  match p {
+    Nebula => ios.ui.COLOR_INDIGO,
+    Sunset => ios.ui.COLOR_ORANGE,
+    Emerald => ios.ui.COLOR_GREEN,
+    Gold => 0xD4AF37FF,
+  }
+}
+
+fn shader_style(active: bool) -> ios.ui.ButtonStyle {
+  if active { Primary } else { Secondary }
+}
+
+pub fn render_app(state: StudioState) -> ios.ui.Node {
+  let mut sections: List[ios.ui.Node] = list.new()
+
+  // Live 60 FPS Metal GPU viewport
+  list.push(mut sections, ios.ui.metal_canvas(
+    "metal_viewport",
+    state.shader,
+    state.palette,
+    state.speed,
+    state.detail,
+    state.yaw,
+    state.pitch,
+    state.paused,
+    330.0,
+  ))
+
+  // Status + shader description bar
+  let mut info_kids: List[ios.ui.Node] = list.new()
+  let mut hdr_row: List[ios.ui.Node] = list.new()
+  list.push(mut hdr_row, ios.ui.badge("shader_badge", shader_title(state.shader), palette_color(state.palette), ios.ui.COLOR_WHITE))
+  let run_label = if state.paused { string.from("PAUSED") } else { string.from("60 FPS GPU") }
+  let run_color = if state.paused { ios.ui.COLOR_ORANGE } else { ios.ui.COLOR_GREEN }
+  list.push(mut hdr_row, ios.ui.badge("fps_badge", take run_label, run_color, ios.ui.COLOR_WHITE))
+  list.push(mut hdr_row, ios.ui.spacer("hdr_sp"))
+  let pause_lbl = if state.paused { string.from("Play") } else { string.from("Pause") }
+  let pause_sym = if state.paused { string.from("play.fill") } else { string.from("pause.fill") }
+  list.push(mut hdr_row, ios.ui.button("toggle_pause", take pause_lbl, Secondary, take pause_sym, ios.ui.COLOR_BLUE))
+  list.push(mut info_kids, ios.ui.hstack("hdr_row", 8.0, Center, take hdr_row))
+  list.push(mut info_kids, ios.ui.styled_text("sh_desc", shader_subtitle(state.shader), Footnote, ios.ui.COLOR_SECONDARY, false, Leading))
+  list.push(mut sections, ios.ui.card("info_card", ios.ui.COLOR_CARD_BG, 16.0, 14.0, take info_kids))
+
+  // Pipeline selector card
+  let mut pipe_kids: List[ios.ui.Node] = list.new()
+  list.push(mut pipe_kids, ios.ui.styled_text("pipe_lbl", "Metal Pipeline", Headline, ios.ui.COLOR_DEFAULT, true, Leading))
+  let mut pipe_row: List[ios.ui.Node] = list.new()
+  list.push(mut pipe_row, ios.ui.button(
+    "shader_raymarch",
+    "Raymarch",
+    shader_style(state.shader == RaymarchMetaballs),
+    "circle.hexagongrid.fill",
+    ios.ui.COLOR_INDIGO,
+  ))
+  list.push(mut pipe_row, ios.ui.button(
+    "shader_mesh",
+    "3D Mesh",
+    shader_style(state.shader == SpinningCube3D),
+    "cube.transparent",
+    ios.ui.COLOR_BLUE,
+  ))
+  list.push(mut pipe_row, ios.ui.button(
+    "shader_plasma",
+    "Plasma",
+    shader_style(state.shader == FluidPlasma),
+    "sparkles",
+    ios.ui.COLOR_PURPLE,
+  ))
+  list.push(mut pipe_kids, ios.ui.hstack("pipe_row", 8.0, Center, take pipe_row))
+  list.push(mut sections, ios.ui.card("pipe_card", ios.ui.COLOR_CARD_BG, 16.0, 14.0, take pipe_kids))
+
+  // Palette + Uniform Sliders card
+  let mut ctrl_kids: List[ios.ui.Node] = list.new()
+  let mut pal_hdr: List[ios.ui.Node] = list.new()
+  list.push(mut pal_hdr, ios.ui.styled_text("pal_lbl", "Uniforms & Palette", Headline, ios.ui.COLOR_DEFAULT, true, Leading))
+  list.push(mut pal_hdr, ios.ui.spacer("pal_sp"))
+  list.push(mut pal_hdr, ios.ui.button("reset_scene", "Reset", Plain, "arrow.counterclockwise", ios.ui.COLOR_SECONDARY))
+  list.push(mut ctrl_kids, ios.ui.hstack("pal_hdr", 8.0, Center, take pal_hdr))
+
+  let mut pal_row: List[ios.ui.Node] = list.new()
+  list.push(mut pal_row, ios.ui.button("pal_nebula", "Nebula", shader_style(state.palette == Nebula), "", ios.ui.COLOR_INDIGO))
+  list.push(mut pal_row, ios.ui.button("pal_sunset", "Sunset", shader_style(state.palette == Sunset), "", ios.ui.COLOR_ORANGE))
+  list.push(mut pal_row, ios.ui.button("pal_emerald", "Emerald", shader_style(state.palette == Emerald), "", ios.ui.COLOR_GREEN))
+  list.push(mut pal_row, ios.ui.button("pal_gold", "Gold", shader_style(state.palette == Gold), "", 0xD4AF37FF))
+  list.push(mut ctrl_kids, ios.ui.hstack("pal_row", 8.0, Center, take pal_row))
+
+  list.push(mut ctrl_kids, ios.ui.slider("speed", "Animation Speed", state.speed, 0.0, 3.0))
+  list.push(mut ctrl_kids, ios.ui.slider("detail", "Shader Detail / Morph", state.detail, 0.5, 3.0))
+  list.push(mut sections, ios.ui.card("ctrl_card", ios.ui.COLOR_CARD_BG, 16.0, 14.0, take ctrl_kids))
+
+  let content = ios.ui.padded(ios.ui.scroll("studio_scroll", take sections), 16.0, 10.0)
+  ios.ui.nav_stack("studio_nav", "Metal Studio", take content)
+}
+
+pub fn main(
+  app: Foreign[ios.Ios],
+  docs: Dir,
+  clock: Clock,
+  tasks: Tasks,
+) -> Result[(), ios.Error] waits {
+  let _ = docs
+  let _ = host.mono_ns(clock)
+  let _ = tasks
+  let session = ios.attach(app)?
+  let mut state = initial_state()
+  ios.render(session, render_app(state))?
+
+  while true {
+    match ios.next_event(session, 0)? {
+      Some(take ev) => {
+        if let Some(h) = apply_event(mut state, take ev) {
+          let _ = ios.haptic(session, h)
+        }
+        ios.render(session, render_app(state))?
+      }
+      None => {}
+    }
+  }
+  Ok(())
+}

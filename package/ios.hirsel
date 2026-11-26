@@ -1,0 +1,125 @@
+// Safe, capability-gated Hirsel API for native iOS applications.
+
+pub opaque type Ios {}
+
+pub opaque type SessionHandle {}
+
+pub type Error: key = AttachFailed
+  | CommitFailed
+  | Closed
+  | DecodeFailed
+
+pub opaque resource type Session: send {
+  f: Foreign[Ios],
+  p: foreign.Ptr[SessionHandle],
+}
+  drop(s) {
+    let _ = native.detach(s.f, take s.p)
+  }
+
+pub fn attach(f: Foreign[Ios]) -> Result[Session, Error] {
+  let Some(p) = native.attach(f) else {
+    return Error(AttachFailed)
+  }
+  match Session(f: f, p: p) {
+    Ok(take s) => Ok(take s),
+    Error((_, (_, raw))) => {
+      let _ = native.detach(f, take raw)
+      Error(AttachFailed)
+    }
+  }
+}
+
+pub fn render(s: Session, root: ui.Node) -> Result[(), Error] {
+  let payload = protocol.encode_render_tree(root)
+  if native.commit(s.f, s.p, payload) != 0 {
+    return Error(CommitFailed)
+  }
+  Ok(())
+}
+
+pub fn haptic(s: Session, style: ui.HapticStyle) -> Result[(), Error] {
+  let payload = protocol.encode_haptic(style)
+  if native.commit(s.f, s.p, payload) != 0 {
+    return Error(CommitFailed)
+  }
+  Ok(())
+}
+
+pub fn dismiss_keyboard(s: Session) -> Result[(), Error] {
+  let payload = protocol.encode_dismiss_keyboard()
+  if native.commit(s.f, s.p, payload) != 0 {
+    return Error(CommitFailed)
+  }
+  Ok(())
+}
+
+pub fn wake(s: Session) -> Result[(), Error] {
+  if native.wake(s.f, s.p) != 0 {
+    return Error(Closed)
+  }
+  Ok(())
+}
+
+pub fn next_event(s: Session, timeout_ms: u32) -> Result[Option[protocol.Event], Error] waits {
+  let mut cap: u64 = 1024
+  while true {
+    let mut buf: Bytes = list.with_capacity(cap)
+    list.fill(mut buf, cap, (0 : u8))
+    let rc = native.next_event(s.f, s.p, timeout_ms, mut buf)
+    if rc == -2 {
+      cap = cap * 2
+      if cap > 16777216 {
+        return Error(DecodeFailed)
+      }
+      continue
+    }
+    if rc < 0 {
+      return Error(Closed)
+    }
+    if rc == 0 {
+      return Ok(None)
+    }
+    let n: u64 = option.unwrap(int.try_narrow(rc))
+    list.truncate(mut buf, n)
+    let Some(take ev) = protocol.decode_event(buf) else {
+      return Error(DecodeFailed)
+    }
+    return Ok(Some(take ev))
+  }
+  Ok(None)
+}
+
+// Local test helpers (drive the exact same C broker inside `hirsel test`).
+pub fn push_local_event(s: Session, data: Bytes) -> Result[(), Error] {
+  if native.push_local_event(s.f, s.p, data) != 0 {
+    return Error(CommitFailed)
+  }
+  Ok(())
+}
+
+pub fn drain_local_command(s: Session) -> Result[Option[Bytes], Error] {
+  let mut cap: u64 = 1024
+  while true {
+    let mut buf: Bytes = list.with_capacity(cap)
+    list.fill(mut buf, cap, (0 : u8))
+    let rc = native.drain_local_command(s.f, s.p, mut buf)
+    if rc == -2 {
+      cap = cap * 2
+      if cap > 16777216 {
+        return Error(DecodeFailed)
+      }
+      continue
+    }
+    if rc < 0 {
+      return Error(Closed)
+    }
+    if rc == 0 {
+      return Ok(None)
+    }
+    let n: u64 = option.unwrap(int.try_narrow(rc))
+    list.truncate(mut buf, n)
+    return Ok(Some(take buf))
+  }
+  Ok(None)
+}

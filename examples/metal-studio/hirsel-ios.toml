@@ -1,0 +1,4 @@
+name = "MetalStudio"
+display_name = "Metal Studio"
+bundle_id = "ai.hirsel.metalstudio"
+data_dir = "xdg-data:metalstudio"
